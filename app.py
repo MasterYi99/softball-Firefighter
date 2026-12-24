@@ -51,7 +51,6 @@ def init_db():
             UNIQUE(game_id, player_id)
         )
     """)
-    # 舊資料庫相容遷移
     cols = [r[1] for r in c.execute("PRAGMA table_info(game_lineups)").fetchall()]
     if "order_slot" not in cols:
         c.execute("ALTER TABLE game_lineups ADD COLUMN order_slot TEXT NOT NULL DEFAULT 'BENCH'")
@@ -184,7 +183,6 @@ def ensure_game_lineup(game_id, conn=None):
             fpos = "BENCH"
             starter = 0
 
-        # 預設 1~10 棒進棒次槽位，EP1/EP2 預設留空讓使用者點選指定
         preferred_slot = str(def_order) if 1 <= int(def_order) <= 10 else None
         if preferred_slot and preferred_slot not in used_slots:
             slot = preferred_slot
@@ -220,7 +218,6 @@ def get_game_lineup_df(game_id):
 
 
 def place_player_into_slot(game_id, player_id, target_slot):
-    """將 player_id 放入 target_slot（1~12, EP1, EP2, BENCH）；若原槽位有人，原人退回 BENCH（不碰守位）。"""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
 
@@ -439,14 +436,14 @@ def calc_fielding_stats(players_df, start_date=None, end_date=None, game_ids=Non
     return pd.DataFrame(rows)
 
 
-def render_field_svg(lineup_df):
+def render_field_svg(lineup_df, highlight_pos=None):
     coords = json.loads("""
     {
-        "P": [250, 325], "C": [250, 415],
-        "1B": [345, 305], "2B": [300, 225],
-        "SS": [200, 225], "3B": [155, 305],
-        "LF": [105, 165], "SF": [195, 145],
-        "CF": [250, 95], "RF": [395, 165]
+        "P": [250, 322], "C": [250, 416],
+        "1B": [356, 304], "2B": [304, 224],
+        "SS": [196, 224], "3B": [144, 304],
+        "LF": [96, 168], "SF": [196, 142],
+        "CF": [250, 88], "RF": [404, 168]
     }
     """)
     pos_map = {
@@ -455,29 +452,64 @@ def render_field_svg(lineup_df):
         if row["field_position"] in coords
     }
 
+    zone_colors = {
+        "P": "#f59e0b", "C": "#f59e0b",
+        "1B": "#38bdf8", "2B": "#38bdf8", "SS": "#38bdf8", "3B": "#38bdf8",
+        "LF": "#4ade80", "SF": "#4ade80", "CF": "#4ade80", "RF": "#4ade80",
+    }
+
     badges = []
     for pos, (x, y) in coords.items():
         label = pos_map.get(pos, "空缺")
+        is_empty = pos not in pos_map
+        is_hi = highlight_pos == pos
+        stroke = "#facc15" if is_hi else ("#fda4af" if is_empty else "#f8fafc")
+        sw = "3" if is_hi else "1.8"
+        fill = "#1e293b" if not is_empty else "#334155"
+        tag_color = zone_colors.get(pos, "#facc15")
         badges.append(
             f'<g transform="translate({x}, {y})">'
-            f'<rect x="-56" y="-17" width="112" height="34" rx="17" fill="#0f172a" stroke="#f8fafc" stroke-width="2" opacity="0.96"/>'
-            f'<text x="0" y="-2" text-anchor="middle" fill="#facc15" font-size="10" font-weight="bold" font-family="sans-serif">{pos}</text>'
-            f'<text x="0" y="12" text-anchor="middle" fill="#ffffff" font-size="10" font-family="sans-serif">{label}</text>'
+            f'<rect x="-60" y="-18" width="120" height="36" rx="18" fill="{fill}" stroke="{stroke}" stroke-width="{sw}" filter="url(#shadow)"/>'
+            f'<circle cx="-41" cy="0" r="11" fill="{tag_color}"/>'
+            f'<text x="-41" y="3.5" text-anchor="middle" fill="#0f172a" font-size="9" font-weight="800" font-family="sans-serif">{pos}</text>'
+            f'<text x="12" y="4" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="600" font-family="sans-serif">{label}</text>'
             f'</g>'
         )
 
     return (
-        '<div style="display:flex; justify-content:center; background:#f8fafc; border-radius:16px; padding:10px; border:1px solid #e2e8f0;">'
-        '<svg viewBox="0 0 500 460" width="100%" style="max-width:520px; height:auto;">'
-        '<path d="M 250 435 L 35 220 A 305 305 0 0 1 465 220 Z" fill="#2e7d32" stroke="#ffffff" stroke-width="3"/>'
-        '<path d="M 250 410 L 140 300 A 155 155 0 0 1 360 300 Z" fill="#c68642"/>'
-        '<polygon points="250,385 180,315 250,245 320,315" fill="#388e3c"/>'
-        '<rect x="243" y="388" width="14" height="14" fill="#ffffff" transform="rotate(45 250 395)"/>'
-        '<rect x="330" y="298" width="14" height="14" fill="#ffffff" transform="rotate(45 337 305)"/>'
-        '<rect x="243" y="220" width="14" height="14" fill="#ffffff" transform="rotate(45 250 227)"/>'
-        '<rect x="156" y="298" width="14" height="14" fill="#ffffff" transform="rotate(45 163 305)"/>'
-        '<circle cx="250" cy="315" r="14" fill="#c68642"/>'
-        '<rect x="241" y="313" width="18" height="4" fill="#ffffff"/>'
+        '<div style="display:flex; justify-content:center; background:linear-gradient(180deg,#0f172a 0%,#1e293b 100%); border-radius:16px; padding:10px; border:1px solid #334155;">'
+        '<svg viewBox="0 0 500 462" width="100%" style="max-width:540px; height:auto;">'
+        '<defs>'
+        '<radialGradient id="outfieldGrad" cx="50%" cy="62%" r="65%">'
+        '<stop offset="0%" stop-color="#2e7d32"/>'
+        '<stop offset="75%" stop-color="#1b5e20"/>'
+        '<stop offset="100%" stop-color="#14532d"/>'
+        '</radialGradient>'
+        '<filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">'
+        '<feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000000" flood-opacity="0.45"/>'
+        '</filter>'
+        '</defs>'
+        # 界外背景
+        '<rect x="0" y="0" width="500" height="462" rx="14" fill="#14532d"/>'
+        # 外野扇形
+        '<path d="M 250 438 L 24 212 A 320 320 0 0 1 476 212 Z" fill="url(#outfieldGrad)" stroke="#e2e8f0" stroke-width="2.5"/>'
+        # 外野警戒跑道
+        '<path d="M 250 438 L 54 242 A 278 278 0 0 1 446 242 Z" fill="none" stroke="#86efac" stroke-width="1.2" stroke-dasharray="5 5" opacity="0.55"/>'
+        # 紅土內野區
+        '<path d="M 250 412 L 132 294 A 166 166 0 0 1 368 294 Z" fill="#c27d38" stroke="#fde68a" stroke-width="1.2" opacity="0.95"/>'
+        # 內野草皮菱形
+        '<polygon points="250,384 182,316 250,248 318,316" fill="#2e7d32" stroke="#f8fafc" stroke-width="1.5"/>'
+        # 界線延伸
+        '<line x1="250" y1="398" x2="24" y2="212" stroke="#ffffff" stroke-width="2.5" opacity="0.85"/>'
+        '<line x1="250" y1="398" x2="476" y2="212" stroke="#ffffff" stroke-width="2.5" opacity="0.85"/>'
+        # 壘包
+        '<rect x="243" y="390" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 250 397)"/>'
+        '<rect x="334" y="297" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 341 304)"/>'
+        '<rect x="243" y="217" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 250 224)"/>'
+        '<rect x="152" y="297" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 159 304)"/>'
+        # 投手丘與投手板
+        '<circle cx="250" cy="316" r="17" fill="#b46f2e" stroke="#fde68a" stroke-width="1.2"/>'
+        '<rect x="240" y="313.5" width="20" height="5" rx="1" fill="#ffffff"/>'
         + "".join(badges)
         + "</svg></div>"
     )
@@ -544,32 +576,33 @@ tab_game, tab_stats, tab_edit, tab_roster = st.tabs([
 ])
 
 with tab_game:
-    col_order, col_field, col_score = st.columns([1.25, 1.35, 1.15])
+    # 上半部：棒次序 + 替補圖卡池（緊貼並列）｜球場視覺化
+    top_order_area, top_field_area = st.columns([1.45, 1.15])
 
-    # 左：棒次槽位（1~12 + 預設留空的 EP1/EP2）＋替補圖卡池
-    with col_order:
-        st.subheader("打擊棒次槽位（含 EP 空位）")
+    with top_order_area:
+        st.subheader("打擊棒次調度台（棒次與替補圖卡並列）")
         sel_pid = st.session_state.selected_player_for_order
         if sel_pid in pid_to_row:
             sr = pid_to_row[sel_pid]
-            c_info, c_clr = st.columns([3, 1])
-            c_info.info(f"已選圖卡：{sr['number']} {sr['name']}（現況：{sr['order_slot']}）→ 點下方棒次/EP 位放入")
+            c_info, c_clr = st.columns([4, 1])
+            c_info.info(f"已選圖卡：{sr['number']} {sr['name']}（目前：{sr['order_slot']}）→ 點左側棒次/EP 位放入")
             if c_clr.button("取消", use_container_width=True):
                 st.session_state.selected_player_for_order = None
                 st.rerun()
         else:
-            st.caption("先點選下方「替補圖卡」或任一棒次選手，再點棒次/EP 位即可替換；點兩位棒次選手可對調。")
+            st.caption("點右側「替補圖卡」或左側棒次球員，再點棒次/EP 空位即可替換；點兩位棒次球員可對調。")
 
+        order_col, bench_col = st.columns([1.55, 1.05])
         slot_owner = {r["order_slot"]: r for _, r in lineup_df.iterrows() if r["order_slot"] in ALL_ORDER_SLOTS}
 
         def render_slot_row(slot_name, label_prefix):
             owner = slot_owner.get(slot_name)
-            c_slot, c_x = st.columns([5, 1])
+            c_slot, c_del = st.columns([5.2, 1])
             if owner is not None:
                 opid = int(owner["player_id"])
                 s = stats_map.get(opid, {"AVG": 0.0})
                 mark = "✅ " if sel_pid == opid else ""
-                btn_txt = f"{mark}{label_prefix}｜{owner['number']} {owner['name']} [{owner['field_position']}]  AVG {s['AVG']:.3f}"
+                btn_txt = f"{mark}{label_prefix}｜{owner['number']} {owner['name']} [{owner['field_position']}]  {s['AVG']:.3f}"
                 if c_slot.button(btn_txt, key=f"slot_{slot_name}", use_container_width=True):
                     if sel_pid is None:
                         st.session_state.selected_player_for_order = opid
@@ -579,55 +612,54 @@ with tab_game:
                         place_player_into_slot(game_id, sel_pid, slot_name)
                         st.session_state.selected_player_for_order = None
                     st.rerun()
-                if c_x.button("退", key=f"clr_{slot_name}", help="退回替補圖卡池"):
+                if c_del.button("刪", key=f"del_{slot_name}", help="移出此棒次／EP，退回替補席"):
                     clear_slot(game_id, slot_name)
                     if sel_pid == opid:
                         st.session_state.selected_player_for_order = None
                     st.rerun()
             else:
-                empty_txt = f"➕ {label_prefix}（空缺 — 點此放入）" if sel_pid is not None else f"⬜ {label_prefix}（空缺）"
+                empty_txt = f"➕ {label_prefix}（空缺・點此放入）" if sel_pid is not None else f"⬜ {label_prefix}（空缺）"
                 if c_slot.button(empty_txt, key=f"slot_{slot_name}", use_container_width=True):
                     if sel_pid is not None:
                         place_player_into_slot(game_id, sel_pid, slot_name)
                         st.session_state.selected_player_for_order = None
                         st.rerun()
 
-        for i in range(1, MAX_ORDER_SLOTS + 1):
-            render_slot_row(str(i), f"{i}棒")
+        with order_col:
+            for i in range(1, MAX_ORDER_SLOTS + 1):
+                render_slot_row(str(i), f"{i}棒")
+            st.markdown("**EP 擴充位（預設留空）**")
+            for ep in EP_SLOTS:
+                render_slot_row(ep, ep)
 
-        st.markdown("**EP 擴充棒次位（預設可留空）**")
-        for ep in EP_SLOTS:
-            render_slot_row(ep, ep)
+        with bench_col:
+            st.markdown("**替補圖卡池**")
+            bench_order_df = lineup_df[~lineup_df["order_slot"].isin(ALL_ORDER_SLOTS)]
+            if bench_order_df.empty:
+                st.caption("目前無替補圖卡。")
+            else:
+                for _, br in bench_order_df.iterrows():
+                    bpid = int(br["player_id"])
+                    mark = "✅ " if sel_pid == bpid else ""
+                    if st.button(
+                        f"{mark}{br['number']} {br['name']} [{br['field_position']}]",
+                        key=f"ord_bench_{bpid}",
+                        use_container_width=True,
+                    ):
+                        st.session_state.selected_player_for_order = None if sel_pid == bpid else bpid
+                        st.rerun()
 
-        st.divider()
-        st.markdown("**替補圖卡池（其餘球員・點一下選取）**")
-        bench_order_df = lineup_df[~lineup_df["order_slot"].isin(ALL_ORDER_SLOTS)]
-        if bench_order_df.empty:
-            st.caption("目前所有球員皆已排入棒次或 EP。")
-        else:
-            b_cols = st.columns(3)
-            for idx, (_, br) in enumerate(bench_order_df.iterrows()):
-                bpid = int(br["player_id"])
-                mark = "✅ " if sel_pid == bpid else ""
-                if b_cols[idx % 3].button(
-                    f"{mark}{br['number']} {br['name']}\n({br['field_position']})",
-                    key=f"ord_bench_{bpid}",
-                    use_container_width=True,
-                ):
-                    st.session_state.selected_player_for_order = None if sel_pid == bpid else bpid
-                    st.rerun()
-
-    # 中：守備位置視覺化 + 替補守備換上
-    with col_field:
+    with top_field_area:
         st.subheader("守備位置視覺化 (10人制)")
-        components.html(render_field_svg(lineup_df), height=430)
+        hi_pos = pid_to_row[sel_pid]["field_position"] if sel_pid in pid_to_row else None
+        components.html(render_field_svg(lineup_df, highlight_pos=hi_pos), height=445)
 
-        st.markdown("**守備替補席（獨立調守位，不影響棒次）**")
+        st.markdown("**守備替補席（獨立調守位，不改棒次）**")
         bench_field_df = lineup_df[lineup_df["field_position"] == "BENCH"]
         if bench_field_df.empty:
             st.caption("目前守備替補席為空。")
         else:
-            bf_cols = st.columns(min(4, len(bench_field_df)))
+            bf_cols = st.columns(min(3, len(bench_field_df)))
             for idx, (_, br) in enumerate(bench_field_df.iterrows()):
                 bpid = int(br["player_id"])
                 mark = "✅ " if st.session_state.selected_bench_field_pid == bpid else "🪑 "
@@ -661,12 +693,15 @@ with tab_game:
             assign_position_without_lock(game_id, p_map[fp_a], fp_pos)
             st.rerun()
 
-    # 右：本場即時打席 & 守備記帳
-    with col_score:
-        st.subheader(f"本場即時記帳（{game_date_str}）")
+    st.divider()
+
+    # 下半部：本場即時打席 & 守備記帳
+    sc_left, sc_right = st.columns([1.3, 1.3])
+    with sc_left:
+        st.subheader(f"本場即時打席記帳（{game_date_str}）")
         active_batters = lineup_df[lineup_df["order_slot"].isin(ALL_ORDER_SLOTS)].reset_index(drop=True)
         if active_batters.empty:
-            st.info("請先在左側棒次槽位排入打者")
+            st.info("請先在上方棒次槽位排入打者")
         else:
             batter_pids = [int(r["player_id"]) for _, r in active_batters.iterrows()]
             batter_labels = [f"{r['order_slot']} {r['number']} {r['name']} ({r['field_position']})" for _, r in active_batters.iterrows()]
@@ -688,9 +723,10 @@ with tab_game:
                 st.session_state.batter_idx = (st.session_state.batter_idx + 1) % len(batter_pids)
                 st.rerun()
 
-            auto_next = st.checkbox("記完自動跳下一棒", value=True)
-            rbi_val = st.number_input("打點 (RBI)", min_value=0, max_value=4, value=0, step=1)
-            note_val = st.text_input("備註（選填）", key="game_bat_note")
+            n_col1, n_col2, n_col3 = st.columns([1.3, 1, 1.7])
+            auto_next = n_col1.checkbox("記完自動跳下一棒", value=True)
+            rbi_val = n_col2.number_input("打點 (RBI)", min_value=0, max_value=4, value=0, step=1)
+            note_val = n_col3.text_input("備註（選填）", key="game_bat_note")
 
             def record_bat(res):
                 exec_sql(
@@ -702,13 +738,9 @@ with tab_game:
                 st.toast(f"已記錄：{res}")
                 st.rerun()
 
-            r1 = st.columns(5)
-            for i, res in enumerate(["1B", "2B", "3B", "HR", "BB"]):
-                if r1[i].button(res, use_container_width=True):
-                    record_bat(res)
-            r2 = st.columns(5)
-            for i, res in enumerate(["HBP", "SO", "GO/FO", "SF", "ROE"]):
-                if r2[i].button(res, use_container_width=True):
+            r_cols = st.columns(10)
+            for i, res in enumerate(BAT_RESULTS):
+                if r_cols[i].button(res, use_container_width=True):
                     record_bat(res)
 
             if st.button("復原本場上一筆打擊", use_container_width=True):
@@ -717,21 +749,21 @@ with tab_game:
                     st.toast(f"已復原：{removed[1]} {removed[2]}（{removed[3]}）")
                 st.rerun()
 
-            st.divider()
-            st.subheader("本場守備事件")
-            f_map = {f"{r['field_position']} - {r['number']} {r['name']}": int(r["player_id"]) for _, r in lineup_df.iterrows()}
-            f_pick = st.selectbox("守備球員", list(f_map.keys()), key="game_fielder")
-            fc = st.columns(3)
-            for i, (lbl, code) in enumerate([("刺殺 PO", "PO"), ("助殺 A", "A"), ("失誤 E", "E")]):
-                if fc[i].button(lbl, use_container_width=True):
-                    exec_sql(
-                        "INSERT INTO fielding_logs (game_id, game_date, player_id, event, note) VALUES (?, ?, ?, ?, ?)",
-                        (game_id, game_date_str, f_map[f_pick], code, ""),
-                    )
-                    st.toast(f"已記錄：{f_pick} → {code}")
-                    st.rerun()
+    with sc_right:
+        st.subheader("本場守備事件 & 統計")
+        f_map = {f"{r['field_position']} - {r['number']} {r['name']}": int(r["player_id"]) for _, r in lineup_df.iterrows()}
+        fc_sel, fc_b1, fc_b2, fc_b3 = st.columns([2.4, 1, 1, 1])
+        f_pick = fc_sel.selectbox("守備球員", list(f_map.keys()), key="game_fielder", label_visibility="collapsed")
+        for col_btn, (lbl, code) in zip([fc_b1, fc_b2, fc_b3], [("PO", "PO"), ("A", "A"), ("E", "E")]):
+            if col_btn.button(lbl, use_container_width=True):
+                exec_sql(
+                    "INSERT INTO fielding_logs (game_id, game_date, player_id, event, note) VALUES (?, ?, ?, ?, ?)",
+                    (game_id, game_date_str, f_map[f_pick], code, ""),
+                )
+                st.toast(f"已記錄：{f_pick} → {code}")
+                st.rerun()
 
-            st.dataframe(game_fld_stats[["守位", "球員", "TC", "PO", "A", "E", "FPCT"]], hide_index=True, use_container_width=True)
+        st.dataframe(game_fld_stats[["守位", "球員", "TC", "PO", "A", "E", "FPCT"]], hide_index=True, use_container_width=True, height=220)
 
 with tab_stats:
     st.subheader("自選日期區間 / 多場次打擊與守備統計")
