@@ -95,7 +95,7 @@ def init_db():
             (str(date.today()), "範例友誼賽", "大漢橋球場", "預設場次"),
         )
         gid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
-        ensure_game_lineup(gid, conn=c)
+        ensure_game_lineup(gid, conn=conn)
 
     conn.commit()
     conn.close()
@@ -120,7 +120,7 @@ def ensure_game_lineup(game_id, conn=None):
     own_conn = conn is None
     if own_conn:
         conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
+    c = conn.cursor() if hasattr(conn, "cursor") else conn
 
     existing = {
         r[0] for r in c.execute("SELECT player_id FROM game_lineups WHERE game_id=?", (int(game_id),)).fetchall()
@@ -200,8 +200,8 @@ def apply_player_swap(game_id, p1_id, p2_id, swap_order=True, target_pos_for_p2=
         conn.close()
         return
 
-    o1, pos1, st1 = r1
-    o2, pos2, st2 = r2
+    o1, pos1, _ = r1
+    o2, pos2, _ = r2
 
     new_o1, new_o2 = (o2, o1) if swap_order else (o1, o2)
 
