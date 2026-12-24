@@ -1,3 +1,4 @@
+import html
 import json
 import sqlite3
 from datetime import date, timedelta
@@ -436,51 +437,63 @@ def calc_fielding_stats(players_df, start_date=None, end_date=None, game_ids=Non
     return pd.DataFrame(rows)
 
 
+def short_name(name):
+    if "・" in name:
+        name = name.split("・")[-1]
+    return name[:5]
+
+
 def render_field_svg(lineup_df, highlight_pos=None):
     coords = json.loads("""
     {
-        "P": [250, 322], "C": [250, 416],
-        "1B": [356, 304], "2B": [304, 224],
-        "SS": [196, 224], "3B": [144, 304],
-        "LF": [96, 168], "SF": [196, 142],
-        "CF": [250, 88], "RF": [404, 168]
+        "CF": [270, 76],
+        "LF": [82, 166],
+        "SF": [196, 148],
+        "RF": [458, 166],
+        "SS": [204, 256],
+        "2B": [336, 256],
+        "3B": [154, 342],
+        "1B": [386, 342],
+        "P":  [270, 356],
+        "C":  [270, 480]
     }
     """)
-    pos_map = {
-        row["field_position"]: f"{row['order_slot']} {row['number']} {row['name']}"
-        for _, row in lineup_df.iterrows()
-        if row["field_position"] in coords
-    }
+    pos_map = {}
+    for _, row in lineup_df.iterrows():
+        fpos = row["field_position"]
+        if fpos in coords:
+            pos_map[fpos] = f"{row['order_slot']} {row['number']} {short_name(str(row['name']))}"
 
     zone_colors = {
-        "P": "#f59e0b", "C": "#f59e0b",
+        "P": "#f59e0b", "C": "#fb7185",
         "1B": "#38bdf8", "2B": "#38bdf8", "SS": "#38bdf8", "3B": "#38bdf8",
         "LF": "#4ade80", "SF": "#4ade80", "CF": "#4ade80", "RF": "#4ade80",
     }
 
     badges = []
     for pos, (x, y) in coords.items():
-        label = pos_map.get(pos, "空缺")
+        raw_label = pos_map.get(pos, "空缺")
+        label = html.escape(raw_label)
         is_empty = pos not in pos_map
         is_hi = highlight_pos == pos
         stroke = "#facc15" if is_hi else ("#fda4af" if is_empty else "#f8fafc")
-        sw = "3" if is_hi else "1.8"
-        fill = "#1e293b" if not is_empty else "#334155"
+        sw = "3" if is_hi else "1.6"
+        fill = "#0f172a" if not is_empty else "#334155"
         tag_color = zone_colors.get(pos, "#facc15")
         badges.append(
             f'<g transform="translate({x}, {y})">'
-            f'<rect x="-60" y="-18" width="120" height="36" rx="18" fill="{fill}" stroke="{stroke}" stroke-width="{sw}" filter="url(#shadow)"/>'
-            f'<circle cx="-41" cy="0" r="11" fill="{tag_color}"/>'
-            f'<text x="-41" y="3.5" text-anchor="middle" fill="#0f172a" font-size="9" font-weight="800" font-family="sans-serif">{pos}</text>'
-            f'<text x="12" y="4" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="600" font-family="sans-serif">{label}</text>'
+            f'<rect x="-66" y="-17" width="132" height="34" rx="17" fill="{fill}" stroke="{stroke}" stroke-width="{sw}" filter="url(#shadow)"/>'
+            f'<circle cx="-48" cy="0" r="11" fill="{tag_color}"/>'
+            f'<text x="-48" y="3.5" text-anchor="middle" fill="#0f172a" font-size="9.5" font-weight="800" font-family="sans-serif">{pos}</text>'
+            f'<text x="14" y="4" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="600" font-family="sans-serif">{label}</text>'
             f'</g>'
         )
 
     return (
-        '<div style="display:flex; justify-content:center; background:linear-gradient(180deg,#0f172a 0%,#1e293b 100%); border-radius:16px; padding:10px; border:1px solid #334155;">'
-        '<svg viewBox="0 0 500 462" width="100%" style="max-width:540px; height:auto;">'
+        '<div style="display:flex; justify-content:center; background:linear-gradient(180deg,#0f172a 0%,#1e293b 100%); border-radius:16px; padding:8px; border:1px solid #334155;">'
+        '<svg viewBox="0 0 540 516" width="100%" style="max-width:560px; height:auto; display:block;">'
         '<defs>'
-        '<radialGradient id="outfieldGrad" cx="50%" cy="62%" r="65%">'
+        '<radialGradient id="outfieldGrad" cx="50%" cy="65%" r="65%">'
         '<stop offset="0%" stop-color="#2e7d32"/>'
         '<stop offset="75%" stop-color="#1b5e20"/>'
         '<stop offset="100%" stop-color="#14532d"/>'
@@ -489,19 +502,19 @@ def render_field_svg(lineup_df, highlight_pos=None):
         '<feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000000" flood-opacity="0.45"/>'
         '</filter>'
         '</defs>'
-        '<rect x="0" y="0" width="500" height="462" rx="14" fill="#14532d"/>'
-        '<path d="M 250 438 L 24 212 A 320 320 0 0 1 476 212 Z" fill="url(#outfieldGrad)" stroke="#e2e8f0" stroke-width="2.5"/>'
-        '<path d="M 250 438 L 54 242 A 278 278 0 0 1 446 242 Z" fill="none" stroke="#86efac" stroke-width="1.2" stroke-dasharray="5 5" opacity="0.55"/>'
-        '<path d="M 250 412 L 132 294 A 166 166 0 0 1 368 294 Z" fill="#c27d38" stroke="#fde68a" stroke-width="1.2" opacity="0.95"/>'
-        '<polygon points="250,384 182,316 250,248 318,316" fill="#2e7d32" stroke="#f8fafc" stroke-width="1.5"/>'
-        '<line x1="250" y1="398" x2="24" y2="212" stroke="#ffffff" stroke-width="2.5" opacity="0.85"/>'
-        '<line x1="250" y1="398" x2="476" y2="212" stroke="#ffffff" stroke-width="2.5" opacity="0.85"/>'
-        '<rect x="243" y="390" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 250 397)"/>'
-        '<rect x="334" y="297" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 341 304)"/>'
-        '<rect x="243" y="217" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 250 224)"/>'
-        '<rect x="152" y="297" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 159 304)"/>'
-        '<circle cx="250" cy="316" r="17" fill="#b46f2e" stroke="#fde68a" stroke-width="1.2"/>'
-        '<rect x="240" y="313.5" width="20" height="5" rx="1" fill="#ffffff"/>'
+        '<rect x="0" y="0" width="540" height="516" rx="14" fill="#14532d"/>'
+        '<path d="M 270 452 L 26 208 A 345 345 0 0 1 514 208 Z" fill="url(#outfieldGrad)" stroke="#e2e8f0" stroke-width="2.2"/>'
+        '<path d="M 270 452 L 58 240 A 300 300 0 0 1 482 240 Z" fill="none" stroke="#86efac" stroke-width="1.2" stroke-dasharray="5 5" opacity="0.5"/>'
+        '<path d="M 270 434 L 146 310 A 175 175 0 0 1 394 310 Z" fill="#c27d38" stroke="#fde68a" stroke-width="1.2" opacity="0.95"/>'
+        '<polygon points="270,414 196,340 270,266 344,340" fill="#2e7d32" stroke="#f8fafc" stroke-width="1.5"/>'
+        '<line x1="270" y1="436" x2="26" y2="208" stroke="#ffffff" stroke-width="2.4" opacity="0.85"/>'
+        '<line x1="270" y1="436" x2="514" y2="208" stroke="#ffffff" stroke-width="2.4" opacity="0.85"/>'
+        '<rect x="263" y="427" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 270 434)"/>'
+        '<rect x="357" y="333" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 364 340)"/>'
+        '<rect x="263" y="239" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 270 246)"/>'
+        '<rect x="169" y="333" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 176 340)"/>'
+        '<circle cx="270" cy="340" r="16" fill="#b46f2e" stroke="#fde68a" stroke-width="1.2"/>'
+        '<rect x="260" y="337.5" width="20" height="5" rx="1" fill="#ffffff"/>'
         + "".join(badges)
         + "</svg></div>"
     )
@@ -521,6 +534,15 @@ if "selected_bench_field_pid" not in st.session_state:
     st.session_state.selected_bench_field_pid = None
 if "game_bat_rbi" not in st.session_state:
     st.session_state.game_bat_rbi = 0
+if "game_bat_note" not in st.session_state:
+    st.session_state.game_bat_note = ""
+if "reset_bat_inputs_next_run" not in st.session_state:
+    st.session_state.reset_bat_inputs_next_run = False
+
+if st.session_state.reset_bat_inputs_next_run:
+    st.session_state.game_bat_rbi = 0
+    st.session_state.game_bat_note = ""
+    st.session_state.reset_bat_inputs_next_run = False
 
 st.title("壘球戰術板 & 本場攻守記錄")
 
@@ -645,7 +667,7 @@ with tab_game:
     with top_field_area:
         st.subheader("守備位置視覺化 (10人制)")
         hi_pos = pid_to_row[sel_pid]["field_position"] if sel_pid in pid_to_row else None
-        components.html(render_field_svg(lineup_df, highlight_pos=hi_pos), height=445)
+        components.html(render_field_svg(lineup_df, highlight_pos=hi_pos), height=500)
 
         st.markdown("**守備替補席（獨立調守位，不改棒次）**")
         bench_field_df = lineup_df[lineup_df["field_position"] == "BENCH"]
@@ -716,26 +738,32 @@ with tab_game:
                 st.rerun()
 
             n_col1, n_col2, n_col3 = st.columns([1.3, 1, 1.7])
-            auto_next = n_col1.checkbox("記完自動跳下一棒", value=True)
-            rbi_val = n_col2.number_input("打點 (RBI)", min_value=0, max_value=4, step=1, key="game_bat_rbi")
-            note_val = n_col3.text_input("備註（選填）", key="game_bat_note")
+            n_col1.checkbox("記完自動跳下一棒", value=True, key="auto_next_batter")
+            n_col2.number_input("打點 (RBI)", min_value=0, max_value=4, step=1, key="game_bat_rbi")
+            n_col3.text_input("備註（選填）", key="game_bat_note")
 
-            def record_bat(res):
-                rbi_to_save = int(st.session_state.game_bat_rbi)
+            def on_record_bat(res, cur_pid, total_batters):
+                rbi_to_save = int(st.session_state.get("game_bat_rbi", 0))
+                note_to_save = st.session_state.get("game_bat_note", "")
                 exec_sql(
                     "INSERT INTO batting_logs (game_id, game_date, player_id, result, rbi, note) VALUES (?, ?, ?, ?, ?, ?)",
-                    (game_id, game_date_str, batter_pids[st.session_state.batter_idx], res, rbi_to_save, note_val),
+                    (game_id, game_date_str, cur_pid, res, rbi_to_save, note_to_save),
                 )
-                st.session_state.game_bat_rbi = 0
-                if auto_next:
-                    st.session_state.batter_idx = (st.session_state.batter_idx + 1) % len(batter_pids)
+                st.session_state.reset_bat_inputs_next_run = True
+                if st.session_state.get("auto_next_batter", True) and total_batters > 0:
+                    st.session_state.batter_idx = (st.session_state.batter_idx + 1) % total_batters
                 st.toast(f"已記錄：{res}（打點已歸零）")
-                st.rerun()
 
+            cur_pid = batter_pids[st.session_state.batter_idx]
             r_cols = st.columns(10)
             for i, res in enumerate(BAT_RESULTS):
-                if r_cols[i].button(res, use_container_width=True):
-                    record_bat(res)
+                r_cols[i].button(
+                    res,
+                    key=f"bat_btn_{res}",
+                    use_container_width=True,
+                    on_click=on_record_bat,
+                    args=(res, cur_pid, len(batter_pids)),
+                )
 
             if st.button("復原本場上一筆打擊", use_container_width=True):
                 removed = undo_last_batting(game_id)
