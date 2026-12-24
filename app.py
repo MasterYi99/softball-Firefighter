@@ -11,6 +11,9 @@ DB_PATH = "softball_tracker.db"
 BAT_RESULTS = ["1B", "2B", "3B", "HR", "BB", "HBP", "SO", "GO/FO", "SF", "ROE"]
 FIELD_POSITIONS = ["P", "C", "1B", "2B", "SS", "3B", "LF", "SF", "CF", "RF"]
 POS_CHOICES = FIELD_POSITIONS + ["EP", "BENCH"]
+MAX_ORDER_SLOTS = 12
+EP_SLOTS = ["EP1", "EP2"]
+ALL_ORDER_SLOTS = [str(i) for i in range(1, MAX_ORDER_SLOTS + 1)] + EP_SLOTS
 
 
 def init_db():
@@ -42,11 +45,17 @@ def init_db():
             game_id INTEGER NOT NULL,
             player_id INTEGER NOT NULL,
             batting_order INTEGER NOT NULL,
+            order_slot TEXT NOT NULL DEFAULT 'BENCH',
             field_position TEXT NOT NULL DEFAULT 'BENCH',
             is_starter INTEGER NOT NULL DEFAULT 1,
             UNIQUE(game_id, player_id)
         )
     """)
+    # 舊資料庫相容遷移
+    cols = [r[1] for r in c.execute("PRAGMA table_info(game_lineups)").fetchall()]
+    if "order_slot" not in cols:
+        c.execute("ALTER TABLE game_lineups ADD COLUMN order_slot TEXT NOT NULL DEFAULT 'BENCH'")
+
     c.execute("""
         CREATE TABLE IF NOT EXISTS batting_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,6 +131,16 @@ def exec_sql(sql, params=()):
     conn.close()
 
 
+def slot_to_num(slot):
+    if slot in [str(i) for i in range(1, MAX_ORDER_SLOTS + 1)]:
+        return int(slot)
+    if slot == "EP1":
+        return 91
+    if slot == "EP2":
+        return 92
+    return 999
+
+
 def ensure_game_lineup(game_id, conn=None):
     own_conn = conn is None
     if own_conn:
@@ -144,29 +163,41 @@ def ensure_game_lineup(game_id, conn=None):
             (int(game_id), *FIELD_POSITIONS),
         ).fetchall()
     }
-    max_order = c.execute(
-        "SELECT COALESCE(MAX(batting_order), 0) FROM game_lineups WHERE game_id=?",
-        (int(game_id),),
-    ).fetchone()[0]
+    used_slots = {
+        r[0]
+        for r in c.execute(
+            "SELECT order_slot FROM game_lineups WHERE game_id=? AND order_slot IN ({})".format(
+                ",".join("?" * len(ALL_ORDER_SLOTS))
+            ),
+            (int(game_id), *ALL_ORDER_SLOTS),
+        ).fetchall()
+    }
 
     for pid, def_pos, def_order in players:
         if pid in existing:
             continue
-        max_order += 1
         if def_pos in FIELD_POSITIONS and def_pos not in used_pos:
-            pos = def_pos
-            used_pos.add(pos)
+            fpos = def_pos
+            used_pos.add(fpos)
             starter = 1
         else:
-            pos = "BENCH"
+            fpos = "BENCH"
             starter = 0
-        order = def_order if def_order > 0 else max_order
+
+        # 預設 1~10 棒進棒次槽位，EP1/EP2 預設留空讓使用者點選指定
+        preferred_slot = str(def_order) if 1 <= int(def_order) <= 10 else None
+        if preferred_slot and preferred_slot not in used_slots:
+            slot = preferred_slot
+            used_slots.add(slot)
+        else:
+            slot = "BENCH"
+
         c.execute(
             """
-            INSERT INTO game_lineups (game_id, player_id, batting_order, field_position, is_starter)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO game_lineups (game_id, player_id, batting_order, order_slot, field_position, is_starter)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (int(game_id), int(pid), int(order), pos, starter),
+            (int(game_id), int(pid), slot_to_num(slot), slot, fpos, starter),
         )
 
     if own_conn:
@@ -178,7 +209,7 @@ def get_game_lineup_df(game_id):
     return query_df(
         """
         SELECT gl.id AS lineup_id, gl.game_id, gl.player_id, gl.batting_order,
-               gl.field_position, gl.is_starter, p.number, p.name, p.default_position
+               gl.order_slot, gl.field_position, gl.is_starter, p.number, p.name, p.default_position
         FROM game_lineups gl
         JOIN players p ON gl.player_id = p.id
         WHERE gl.game_id = ? AND p.active = 1
@@ -188,29 +219,60 @@ def get_game_lineup_df(game_id):
     )
 
 
-def swap_batting_order_only(game_id, p1_id, p2_id):
-    if p1_id == p2_id:
-        return
+def place_player_into_slot(game_id, player_id, target_slot):
+    """將 player_id 放入 target_slot（1~12, EP1, EP2, BENCH）；若原槽位有人，原人退回 BENCH（不碰守位）。"""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    r1 = c.execute("SELECT batting_order FROM game_lineups WHERE game_id=? AND player_id=?", (int(game_id), int(p1_id))).fetchone()
-    r2 = c.execute("SELECT batting_order FROM game_lineups WHERE game_id=? AND player_id=?", (int(game_id), int(p2_id))).fetchone()
-    if r1 and r2:
-        c.execute("UPDATE game_lineups SET batting_order=? WHERE game_id=? AND player_id=?", (int(r2[0]), int(game_id), int(p1_id)))
-        c.execute("UPDATE game_lineups SET batting_order=? WHERE game_id=? AND player_id=?", (int(r1[0]), int(game_id), int(p2_id)))
+
+    cur_row = c.execute(
+        "SELECT order_slot FROM game_lineups WHERE game_id=? AND player_id=?",
+        (int(game_id), int(player_id)),
+    ).fetchone()
+    if not cur_row:
+        conn.close()
+        return
+    old_slot = cur_row[0]
+
+    if target_slot == "BENCH":
+        c.execute(
+            "UPDATE game_lineups SET order_slot='BENCH', batting_order=999 WHERE game_id=? AND player_id=?",
+            (int(game_id), int(player_id)),
+        )
         conn.commit()
+        conn.close()
+        return
+
+    holder = c.execute(
+        "SELECT player_id FROM game_lineups WHERE game_id=? AND order_slot=? AND player_id!=?",
+        (int(game_id), target_slot, int(player_id)),
+    ).fetchone()
+
+    if holder:
+        h_pid = int(holder[0])
+        if old_slot in ALL_ORDER_SLOTS:
+            c.execute(
+                "UPDATE game_lineups SET order_slot=?, batting_order=? WHERE game_id=? AND player_id=?",
+                (old_slot, slot_to_num(old_slot), int(game_id), h_pid),
+            )
+        else:
+            c.execute(
+                "UPDATE game_lineups SET order_slot='BENCH', batting_order=999 WHERE game_id=? AND player_id=?",
+                (int(game_id), h_pid),
+            )
+
+    c.execute(
+        "UPDATE game_lineups SET order_slot=?, batting_order=? WHERE game_id=? AND player_id=?",
+        (target_slot, slot_to_num(target_slot), int(game_id), int(player_id)),
+    )
+    conn.commit()
     conn.close()
 
 
-def move_batting_order_step(game_id, player_id, delta):
-    df = get_game_lineup_df(game_id).reset_index(drop=True)
-    idxs = df.index[df["player_id"] == int(player_id)].tolist()
-    if not idxs:
-        return
-    i = idxs[0]
-    j = i + delta
-    if 0 <= j < len(df):
-        swap_batting_order_only(game_id, int(df.loc[i, "player_id"]), int(df.loc[j, "player_id"]))
+def clear_slot(game_id, target_slot):
+    exec_sql(
+        "UPDATE game_lineups SET order_slot='BENCH', batting_order=999 WHERE game_id=? AND order_slot=?",
+        (int(game_id), target_slot),
+    )
 
 
 def assign_position_without_lock(game_id, player_id, new_pos):
@@ -245,48 +307,21 @@ def assign_position_without_lock(game_id, player_id, new_pos):
     conn.close()
 
 
-def swap_field_positions_only(game_id, p1_id, p2_id):
-    if p1_id == p2_id:
-        return
+def sub_bench_in_field(game_id, bench_pid, target_pos):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    r1 = c.execute("SELECT field_position FROM game_lineups WHERE game_id=? AND player_id=?", (int(game_id), int(p1_id))).fetchone()
-    r2 = c.execute("SELECT field_position FROM game_lineups WHERE game_id=? AND player_id=?", (int(game_id), int(p2_id))).fetchone()
-    if r1 and r2:
-        pos1, pos2 = r1[0], r2[0]
-        c.execute("UPDATE game_lineups SET field_position=?, is_starter=? WHERE game_id=? AND player_id=?", (pos2, 1 if pos2 in FIELD_POSITIONS else 0, int(game_id), int(p1_id)))
-        c.execute("UPDATE game_lineups SET field_position=?, is_starter=? WHERE game_id=? AND player_id=?", (pos1, 1 if pos1 in FIELD_POSITIONS else 0, int(game_id), int(p2_id)))
-        conn.commit()
-    conn.close()
-
-
-def sub_bench_in(game_id, bench_pid, target_pos, swap_order_with_holder=False):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    holder = None
-    if target_pos in FIELD_POSITIONS:
-        row = c.execute(
-            "SELECT player_id, batting_order FROM game_lineups WHERE game_id=? AND field_position=? AND player_id!=?",
-            (int(game_id), target_pos, int(bench_pid)),
-        ).fetchone()
-        if row:
-            holder = (int(row[0]), int(row[1]))
-
-    bench_order = c.execute(
-        "SELECT batting_order FROM game_lineups WHERE game_id=? AND player_id=?",
-        (int(game_id), int(bench_pid)),
-    ).fetchone()[0]
-
+    holder = c.execute(
+        "SELECT player_id FROM game_lineups WHERE game_id=? AND field_position=? AND player_id!=?",
+        (int(game_id), target_pos, int(bench_pid)),
+    ).fetchone()
     if holder:
-        h_pid, h_order = holder
-        c.execute("UPDATE game_lineups SET field_position='BENCH', is_starter=0 WHERE game_id=? AND player_id=?", (int(game_id), h_pid))
-        if swap_order_with_holder:
-            c.execute("UPDATE game_lineups SET batting_order=? WHERE game_id=? AND player_id=?", (h_order, int(game_id), int(bench_pid)))
-            c.execute("UPDATE game_lineups SET batting_order=? WHERE game_id=? AND player_id=?", (bench_order, int(game_id), h_pid))
-
+        c.execute(
+            "UPDATE game_lineups SET field_position='BENCH', is_starter=0 WHERE game_id=? AND player_id=?",
+            (int(game_id), int(holder[0])),
+        )
     c.execute(
-        "UPDATE game_lineups SET field_position=?, is_starter=? WHERE game_id=? AND player_id=?",
-        (target_pos, 1 if target_pos in FIELD_POSITIONS else 0, int(game_id), int(bench_pid)),
+        "UPDATE game_lineups SET field_position=?, is_starter=1 WHERE game_id=? AND player_id=?",
+        (target_pos, int(game_id), int(bench_pid)),
     )
     conn.commit()
     conn.close()
@@ -351,10 +386,10 @@ def calc_batting_stats(players_df, start_date=None, end_date=None, game_ids=None
 
         rows.append({
             "player_id": pid,
-            "棒次": int(p["batting_order"]) if "batting_order" in p else int(p["default_order"]),
+            "棒次": p.get("order_slot", p.get("batting_order", p.get("default_order"))),
             "背號": p["number"],
             "球員": p["name"],
-            "守位": p["field_position"] if "field_position" in p else p["default_position"],
+            "守位": p.get("field_position", p.get("default_position")),
             "PA": pa,
             "AB": ab,
             "H": h,
@@ -392,7 +427,7 @@ def calc_fielding_stats(players_df, start_date=None, end_date=None, game_ids=Non
         fpct = f"{(po + a) / tc:.3f}" if tc > 0 else "-"
         rows.append({
             "player_id": pid,
-            "守位": p["field_position"] if "field_position" in p else p["default_position"],
+            "守位": p.get("field_position", p.get("default_position")),
             "背號": p["number"],
             "球員": p["name"],
             "TC": tc,
@@ -415,7 +450,7 @@ def render_field_svg(lineup_df):
     }
     """)
     pos_map = {
-        row["field_position"]: f"{row['batting_order']}棒 {row['number']} {row['name']}"
+        row["field_position"]: f"{row['order_slot']} {row['number']} {row['name']}"
         for _, row in lineup_df.iterrows()
         if row["field_position"] in coords
     }
@@ -425,9 +460,9 @@ def render_field_svg(lineup_df):
         label = pos_map.get(pos, "空缺")
         badges.append(
             f'<g transform="translate({x}, {y})">'
-            f'<rect x="-54" y="-17" width="108" height="34" rx="17" fill="#0f172a" stroke="#f8fafc" stroke-width="2" opacity="0.96"/>'
+            f'<rect x="-56" y="-17" width="112" height="34" rx="17" fill="#0f172a" stroke="#f8fafc" stroke-width="2" opacity="0.96"/>'
             f'<text x="0" y="-2" text-anchor="middle" fill="#facc15" font-size="10" font-weight="bold" font-family="sans-serif">{pos}</text>'
-            f'<text x="0" y="12" text-anchor="middle" fill="#ffffff" font-size="10.5" font-family="sans-serif">{label}</text>'
+            f'<text x="0" y="12" text-anchor="middle" fill="#ffffff" font-size="10" font-family="sans-serif">{label}</text>'
             f'</g>'
         )
 
@@ -456,10 +491,10 @@ if "active_game_id" not in st.session_state:
     st.session_state.active_game_id = int(g0.iloc[0]["id"]) if not g0.empty else 1
 if "batter_idx" not in st.session_state:
     st.session_state.batter_idx = 0
-if "selected_bench_pid" not in st.session_state:
-    st.session_state.selected_bench_pid = None
-if "order_swap_a" not in st.session_state:
-    st.session_state.order_swap_a = None
+if "selected_player_for_order" not in st.session_state:
+    st.session_state.selected_player_for_order = None
+if "selected_bench_field_pid" not in st.session_state:
+    st.session_state.selected_bench_field_pid = None
 
 st.title("壘球戰術板 & 本場攻守記錄")
 
@@ -498,6 +533,8 @@ with g_col2:
 lineup_df = get_game_lineup_df(game_id).reset_index(drop=True)
 game_bat_stats = calc_batting_stats(lineup_df, game_ids=[game_id])
 game_fld_stats = calc_fielding_stats(lineup_df, game_ids=[game_id])
+stats_map = game_bat_stats.set_index("player_id")[["PA", "AVG", "OPS"]].to_dict("index")
+pid_to_row = {int(r["player_id"]): r for _, r in lineup_df.iterrows()}
 
 tab_game, tab_stats, tab_edit, tab_roster = st.tabs([
     "本場調度 & 記帳",
@@ -507,103 +544,132 @@ tab_game, tab_stats, tab_edit, tab_roster = st.tabs([
 ])
 
 with tab_game:
-    col_order, col_field, col_score = st.columns([1.2, 1.4, 1.2])
+    col_order, col_field, col_score = st.columns([1.25, 1.35, 1.15])
 
+    # 左：棒次槽位（1~12 + 預設留空的 EP1/EP2）＋替補圖卡池
     with col_order:
-        st.subheader("打擊棒次 (Order・獨立調整)")
-        stats_map = game_bat_stats.set_index("player_id")[["PA", "AVG", "OPS"]].to_dict("index")
+        st.subheader("打擊棒次槽位（含 EP 空位）")
+        sel_pid = st.session_state.selected_player_for_order
+        if sel_pid in pid_to_row:
+            sr = pid_to_row[sel_pid]
+            c_info, c_clr = st.columns([3, 1])
+            c_info.info(f"已選圖卡：{sr['number']} {sr['name']}（現況：{sr['order_slot']}）→ 點下方棒次/EP 位放入")
+            if c_clr.button("取消", use_container_width=True):
+                st.session_state.selected_player_for_order = None
+                st.rerun()
+        else:
+            st.caption("先點選下方「替補圖卡」或任一棒次選手，再點棒次/EP 位即可替換；點兩位棒次選手可對調。")
 
-        if st.session_state.order_swap_a is not None:
-            st.info(f"已選取棒次互換對象：player_id #{st.session_state.order_swap_a}，請點另一位打者的「⇄」或按取消。")
-            if st.button("取消棒次互換", use_container_width=True):
-                st.session_state.order_swap_a = None
-                st.rerun()
+        slot_owner = {r["order_slot"]: r for _, r in lineup_df.iterrows() if r["order_slot"] in ALL_ORDER_SLOTS}
 
-        for i, r in lineup_df.iterrows():
-            pid = int(r["player_id"])
-            s = stats_map.get(pid, {"PA": 0, "AVG": 0.0, "OPS": 0.0})
-            active_mark = "▶ " if i == (st.session_state.batter_idx % max(1, len(lineup_df))) else ""
-            c_btn, c_up, c_dn, c_sw = st.columns([4.2, 0.8, 0.8, 0.9])
-            if c_btn.button(
-                f"{active_mark}{int(r['batting_order'])}棒 {r['number']} {r['name']} [{r['field_position']}]  AVG {s['AVG']:.3f}",
-                key=f"pick_bat_{pid}",
-                use_container_width=True,
-            ):
-                st.session_state.batter_idx = i
-                st.rerun()
-            if c_up.button("▲", key=f"up_{pid}", disabled=(i == 0)):
-                move_batting_order_step(game_id, pid, -1)
-                st.rerun()
-            if c_dn.button("▼", key=f"dn_{pid}", disabled=(i == len(lineup_df) - 1)):
-                move_batting_order_step(game_id, pid, 1)
-                st.rerun()
-            sw_label = "✓" if st.session_state.order_swap_a == pid else "⇄"
-            if c_sw.button(sw_label, key=f"sw_ord_{pid}", help="點兩位互換棒次"):
-                if st.session_state.order_swap_a is None:
-                    st.session_state.order_swap_a = pid
-                else:
-                    swap_batting_order_only(game_id, st.session_state.order_swap_a, pid)
-                    st.session_state.order_swap_a = None
-                st.rerun()
+        def render_slot_row(slot_name, label_prefix):
+            owner = slot_owner.get(slot_name)
+            c_slot, c_x = st.columns([5, 1])
+            if owner is not None:
+                opid = int(owner["player_id"])
+                s = stats_map.get(opid, {"AVG": 0.0})
+                mark = "✅ " if sel_pid == opid else ""
+                btn_txt = f"{mark}{label_prefix}｜{owner['number']} {owner['name']} [{owner['field_position']}]  AVG {s['AVG']:.3f}"
+                if c_slot.button(btn_txt, key=f"slot_{slot_name}", use_container_width=True):
+                    if sel_pid is None:
+                        st.session_state.selected_player_for_order = opid
+                    elif sel_pid == opid:
+                        st.session_state.selected_player_for_order = None
+                    else:
+                        place_player_into_slot(game_id, sel_pid, slot_name)
+                        st.session_state.selected_player_for_order = None
+                    st.rerun()
+                if c_x.button("退", key=f"clr_{slot_name}", help="退回替補圖卡池"):
+                    clear_slot(game_id, slot_name)
+                    if sel_pid == opid:
+                        st.session_state.selected_player_for_order = None
+                    st.rerun()
+            else:
+                empty_txt = f"➕ {label_prefix}（空缺 — 點此放入）" if sel_pid is not None else f"⬜ {label_prefix}（空缺）"
+                if c_slot.button(empty_txt, key=f"slot_{slot_name}", use_container_width=True):
+                    if sel_pid is not None:
+                        place_player_into_slot(game_id, sel_pid, slot_name)
+                        st.session_state.selected_player_for_order = None
+                        st.rerun()
 
+        for i in range(1, MAX_ORDER_SLOTS + 1):
+            render_slot_row(str(i), f"{i}棒")
+
+        st.markdown("**EP 擴充棒次位（預設可留空）**")
+        for ep in EP_SLOTS:
+            render_slot_row(ep, ep)
+
+        st.divider()
+        st.markdown("**替補圖卡池（其餘球員・點一下選取）**")
+        bench_order_df = lineup_df[~lineup_df["order_slot"].isin(ALL_ORDER_SLOTS)]
+        if bench_order_df.empty:
+            st.caption("目前所有球員皆已排入棒次或 EP。")
+        else:
+            b_cols = st.columns(3)
+            for idx, (_, br) in enumerate(bench_order_df.iterrows()):
+                bpid = int(br["player_id"])
+                mark = "✅ " if sel_pid == bpid else ""
+                if b_cols[idx % 3].button(
+                    f"{mark}{br['number']} {br['name']}\n({br['field_position']})",
+                    key=f"ord_bench_{bpid}",
+                    use_container_width=True,
+                ):
+                    st.session_state.selected_player_for_order = None if sel_pid == bpid else bpid
+                    st.rerun()
+
+    # 中：守備位置視覺化 + 替補守備換上
     with col_field:
         st.subheader("守備位置視覺化 (10人制)")
         components.html(render_field_svg(lineup_df), height=430)
 
-        st.markdown("**替補席（點選後直接換上，不卡預設守位）**")
-        bench_df = lineup_df[lineup_df["field_position"] == "BENCH"]
-        if bench_df.empty:
-            st.caption("目前沒有替補席球員。")
+        st.markdown("**守備替補席（獨立調守位，不影響棒次）**")
+        bench_field_df = lineup_df[lineup_df["field_position"] == "BENCH"]
+        if bench_field_df.empty:
+            st.caption("目前守備替補席為空。")
         else:
-            b_cols = st.columns(min(4, len(bench_df)))
-            for idx, (_, br) in enumerate(bench_df.iterrows()):
+            bf_cols = st.columns(min(4, len(bench_field_df)))
+            for idx, (_, br) in enumerate(bench_field_df.iterrows()):
                 bpid = int(br["player_id"])
-                prefix = "✅ " if st.session_state.selected_bench_pid == bpid else "🪑 "
-                if b_cols[idx % len(b_cols)].button(
-                    f"{prefix}{br['number']} {br['name']}\n({int(br['batting_order'])}棒)",
-                    key=f"bench_pick_{bpid}",
+                mark = "✅ " if st.session_state.selected_bench_field_pid == bpid else "🪑 "
+                if bf_cols[idx % len(bf_cols)].button(
+                    f"{mark}{br['number']} {br['name']}",
+                    key=f"bf_{bpid}",
                     use_container_width=True,
                 ):
-                    st.session_state.selected_bench_pid = bpid
+                    st.session_state.selected_bench_field_pid = bpid
                     st.rerun()
 
-            sel_bpid = st.session_state.selected_bench_pid
-            if sel_bpid not in set(bench_df["player_id"].astype(int)):
-                sel_bpid = int(bench_df.iloc[0]["player_id"])
-                st.session_state.selected_bench_pid = sel_bpid
+            sel_bf = st.session_state.selected_bench_field_pid
+            if sel_bf not in set(bench_field_df["player_id"].astype(int)):
+                sel_bf = int(bench_field_df.iloc[0]["player_id"])
+                st.session_state.selected_bench_field_pid = sel_bf
+            bf_row = bench_field_df[bench_field_df["player_id"] == sel_bf].iloc[0]
 
-            sb_row = bench_df[bench_df["player_id"] == sel_bpid].iloc[0]
-            sc1, sc2 = st.columns([2, 1.3])
-            target_pos = sc1.selectbox(f"將 {sb_row['number']} {sb_row['name']} 換上守位", FIELD_POSITIONS, key="bench_target_pos")
-            swap_ord = sc2.checkbox("順便換棒次", value=False, key="bench_swap_ord")
-            if st.button("確認替補上場", type="primary", use_container_width=True):
-                sub_bench_in(game_id, sel_bpid, target_pos, swap_order_with_holder=swap_ord)
-                st.session_state.selected_bench_pid = None
+            sc1, sc2 = st.columns([2.2, 1.2])
+            target_fpos = sc1.selectbox(f"將 {bf_row['number']} {bf_row['name']} 換上守位", FIELD_POSITIONS, key="bf_target_pos")
+            if sc2.button("確認守備替補", type="primary", use_container_width=True):
+                sub_bench_in_field(game_id, sel_bf, target_fpos)
+                st.session_state.selected_bench_field_pid = None
                 st.rerun()
 
-        st.markdown("**場上守備位置微調（獨立改守位，不動棒次）**")
-        p_map = {f"{int(r['batting_order'])}棒 {r['number']} {r['name']} ({r['field_position']})": int(r["player_id"]) for _, r in lineup_df.iterrows()}
-        fc1, fc2, fc3 = st.columns([2, 1.3, 1.2])
+        st.markdown("**單人守位指派（自動讓出原位）**")
+        p_map = {f"{r['order_slot']} {r['number']} {r['name']} ({r['field_position']})": int(r["player_id"]) for _, r in lineup_df.iterrows()}
+        fc1, fc2, fc3 = st.columns([2.2, 1.2, 1])
         fp_a = fc1.selectbox("球員", list(p_map.keys()), key="fp_a")
-        fp_pos = fc2.selectbox("新守位", POS_CHOICES, key="fp_pos")
-        if fc3.button("指派守位", use_container_width=True):
+        fp_pos = fc2.selectbox("守位", POS_CHOICES, key="fp_pos")
+        if fc3.button("指派", use_container_width=True):
             assign_position_without_lock(game_id, p_map[fp_a], fp_pos)
             st.rerun()
 
-        fs1, fs2, fs3 = st.columns([1.8, 1.8, 1.1])
-        f_swap_a = fs1.selectbox("對調 A", list(p_map.keys()), key="f_swap_a")
-        f_swap_b = fs2.selectbox("對調 B", list(p_map.keys()), index=min(1, len(p_map) - 1), key="f_swap_b")
-        if fs3.button("對調守位", use_container_width=True):
-            swap_field_positions_only(game_id, p_map[f_swap_a], p_map[f_swap_b])
-            st.rerun()
-
+    # 右：本場即時打席 & 守備記帳
     with col_score:
         st.subheader(f"本場即時記帳（{game_date_str}）")
-        if lineup_df.empty:
-            st.info("本場尚無名單")
+        active_batters = lineup_df[lineup_df["order_slot"].isin(ALL_ORDER_SLOTS)].reset_index(drop=True)
+        if active_batters.empty:
+            st.info("請先在左側棒次槽位排入打者")
         else:
-            batter_pids = [int(r["player_id"]) for _, r in lineup_df.iterrows()]
-            batter_labels = [f"{int(r['batting_order'])}棒 {r['number']} {r['name']} ({r['field_position']})" for _, r in lineup_df.iterrows()]
+            batter_pids = [int(r["player_id"]) for _, r in active_batters.iterrows()]
+            batter_labels = [f"{r['order_slot']} {r['number']} {r['name']} ({r['field_position']})" for _, r in active_batters.iterrows()]
             st.session_state.batter_idx = st.session_state.batter_idx % len(batter_pids)
 
             nav1, nav2, nav3 = st.columns([1, 4, 1])
