@@ -188,4 +188,68 @@ def calc_batting_stats(players_df, start_date, end_date, game_id=None):
         h = b1 + b2 + b3 + hr
         tb = b1 + 2 * b2 + 3 * b3 + 4 * hr
 
-        avg = round(h / ab, 3) if ab >
+        avg = round(h / ab, 3) if ab > 0 else 0.0
+        obp = (h + bb + hbp) / (ab + bb + hbp + sf) if (ab + bb + hbp + sf) > 0 else 0.0
+        slg = tb / ab if ab > 0 else 0.0
+        ops = round(obp + slg, 3)
+
+        rows.append({
+            "id": pid,
+            "棒次": p["batting_order"],
+            "背號": p["number"],
+            "球員": p["name"],
+            "守位": p["position"],
+            "PA": pa,
+            "AB": ab,
+            "H": h,
+            "HR": hr,
+            "BB": bb,
+            "SO": so,
+            "RBI": rbi,
+            "AVG": avg,
+            "OPS": ops,
+        })
+    return pd.DataFrame(rows)
+
+
+def calc_fielding_stats(players_df, start_date, end_date, game_id=None):
+    if game_id is not None:
+        logs = query_df(
+            "SELECT * FROM fielding_logs WHERE game_id = ?",
+            (int(game_id),),
+        )
+    else:
+        logs = query_df(
+            "SELECT * FROM fielding_logs WHERE game_date BETWEEN ? AND ?",
+            (str(start_date), str(end_date)),
+        )
+
+    rows = []
+    for _, p in players_df.iterrows():
+        pid = p["id"]
+        g = logs[logs["player_id"] == pid] if not logs.empty else pd.DataFrame()
+        po = int((g["event"] == "PO").sum()) if len(g) else 0
+        a = int((g["event"] == "A").sum()) if len(g) else 0
+        e = int((g["event"] == "E").sum()) if len(g) else 0
+        tc = po + a + e
+        fpct = f"{(po + a) / tc:.3f}" if tc > 0 else "-"
+        rows.append({
+            "id": pid,
+            "守位": p["position"],
+            "背號": p["number"],
+            "球員": p["name"],
+            "TC": tc,
+            "PO": po,
+            "A": a,
+            "E": e,
+            "FPCT": fpct,
+        })
+    return pd.DataFrame(rows)
+
+
+def render_field_svg(df):
+    coords = {
+        "P": (250, 325),
+        "C": (250, 415),
+        "1B": (345, 305),
+        "2B
