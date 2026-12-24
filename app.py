@@ -1,30 +1,3 @@
-這四點需求完全切中實戰痛點——特別是**守位衝突卡住**與**場邊調度節奏**。以下先說架構怎麼改最順，再附上可直接覆蓋的完整 `app.py`。
-
-### 設計調整說明
-
-1. **先選比賽日期／場次／對手，再進本場紀錄**
-* 進頁先以「本場比賽選擇器」鎖定 `game_id`（可選既有場次或直接建立新場次：日期、對手、球場），所有打擊、守備與調度都會綁定在該場次。
-
-
-2. **解耦「打擊棒次（Order）」與「守備位置（Position）」**
-* 資料庫新增 `game_lineups`（以場次為單位存 `player_id`、`batting_order`、`field_position`、`is_starter`），不再讓替補/換人直接改寫全域預設守位而撞車。
-* **「互換模式」**（點兩張卡互換棒次與守位）與 **「覆蓋/指派模式」**（把替補卡拉到先發卡上時，可選「直接互換」或「指定新守位並自動讓出原位」），避免守位重複卡死。
-
-
-3. **替補球員圖卡拖曳／點選互換（同步改 Order 與守位）**
-* Streamlit 原生元件沒有跨 iframe 的原生 HTML5 Drag-and-Drop 雙向回傳，因此這裡用 **SVG 球場圖卡 + 替補席圖卡列**，並搭配 **「點選兩張圖卡互換」**（支援先發↔先發、先發↔替補、替補↔替補），同時提供可勾選的「同步互換棒次 (Order)」與「換上時指定守位」，操作體感接近拖曳且不會在 Streamlit Cloud 斷線。
-
-
-4. **統計區間獨立分頁**
-* 主畫面專注本場戰術板與記帳；區間查詢、自選日期、單場/多場篩選、CSV 與 `.db` 備份全部收進獨立的 `📊 統計區間與報表` 分頁。
-
-
-
----
-
-### 完整 `app.py`（可直接覆蓋）
-
-```python
 import json
 import sqlite3
 from datetime import date, timedelta
@@ -464,11 +437,8 @@ if "swap_pick_a" not in st.session_state:
 if "swap_pick_b" not in st.session_state:
     st.session_state.swap_pick_b = None
 
-st.title("⚾ 壘球戰術板 & 本場攻守記錄")
+st.title("壘球戰術板 & 本場攻守記錄")
 
-# ----------------------------
-# 步驟 1：先選比賽日期 / 場次 / 對手
-# ----------------------------
 games_df = query_df("SELECT * FROM games ORDER BY game_date DESC, id DESC")
 game_labels = {
     f"{r['game_date']}｜vs {r['opponent']}（{r['venue'] or '未填場地'}）#{int(r['id'])}": int(r["id"])
@@ -486,7 +456,7 @@ game_row = games_df[games_df["id"] == game_id].iloc[0]
 game_date_str = game_row["game_date"]
 
 with g_col2:
-    with st.popover("➕ 新增比賽場次", use_container_width=True):
+    with st.popover("新增比賽場次", use_container_width=True):
         ng_date = st.date_input("比賽日期", value=today, key="ng_date")
         ng_opp = st.text_input("對手名稱", key="ng_opp")
         ng_venue = st.text_input("球場/場地", key="ng_venue")
@@ -506,28 +476,17 @@ game_bat_stats = calc_batting_stats(lineup_df, game_ids=[game_id])
 game_fld_stats = calc_fielding_stats(lineup_df, game_ids=[game_id])
 
 tab_game, tab_stats, tab_edit, tab_roster = st.tabs([
-    "🏟️ 本場調度 & 記帳",
-    "📊 統計區間與報表",
-    "✏️ 本場紀錄修正",
-    "👥 球員資料庫",
+    "本場調度 & 記帳",
+    "統計區間與報表",
+    "本場紀錄修正",
+    "球員資料庫",
 ])
 
-# ----------------------------
-# Tab 1: 本場調度 & 記帳
-# ----------------------------
 with tab_game:
     col_order, col_field, col_score = st.columns([1.15, 1.45, 1.2])
 
-    # 左：本場打擊棒次（Order）與單人守位指派
     with col_order:
         st.subheader("本場打擊棒次 (Order)")
-        order_view = lineup_df[["batting_order", "number", "name", "field_position", "is_starter"]].merge(
-            game_bat_stats[["player_id", "PA", "AVG", "OPS"]],
-            left_index=False,
-            right_index=False,
-            how="left",
-        )
-        # 依 player_id 對齊
         stats_map = game_bat_stats.set_index("player_id")[["PA", "AVG", "OPS"]].to_dict("index")
         order_rows = []
         for _, r in lineup_df.iterrows():
@@ -551,7 +510,6 @@ with tab_game:
             assign_position_without_lock(game_id, p_choices[pick_p], pick_pos)
             st.rerun()
 
-    # 中：視覺化球場 + 替補席圖卡互換（同步改 Order 與守位）
     with col_field:
         st.subheader("視覺化守備站位 (10人制)")
         components.html(render_field_svg(lineup_df), height=445)
@@ -564,14 +522,13 @@ with tab_game:
             key="swap_target_pos",
         )
 
-        # 替補席圖卡列（可點選設為互換對象）
         bench_df = lineup_df[lineup_df["field_position"] == "BENCH"]
         if not bench_df.empty:
             st.caption("替補席圖卡（點擊可快速填入互換對象 B）：")
             b_cols = st.columns(min(4, len(bench_df)))
             for idx, (_, br) in enumerate(bench_df.iterrows()):
                 col = b_cols[idx % len(b_cols)]
-                if col.button(f"🪑 {br['number']} {br['name']}\n({br['batting_order']}棒)", key=f"bench_{br['player_id']}", use_container_width=True):
+                if col.button(f"{br['number']} {br['name']}\n({br['batting_order']}棒)", key=f"bench_{br['player_id']}", use_container_width=True):
                     st.session_state.swap_pick_b = int(br["player_id"])
                     st.rerun()
 
@@ -589,13 +546,12 @@ with tab_game:
         st.session_state.swap_pick_a = pa
         st.session_state.swap_pick_b = pb
 
-        if st.button("🔄 執行圖卡互換（更新 Order & 守位）", type="primary", use_container_width=True):
+        if st.button("執行圖卡互換（更新 Order & 守位）", type="primary", use_container_width=True):
             t_pos = None if target_override == "自動互換" else target_override
             apply_player_swap(game_id, pa, pb, swap_order=sync_order, target_pos_for_p2=t_pos)
             st.toast("已完成本場圖卡互換")
             st.rerun()
 
-    # 右：本場即時打席 & 守備記帳
     with col_score:
         st.subheader(f"本場即時記帳（{game_date_str}）")
         if lineup_df.empty:
@@ -606,7 +562,7 @@ with tab_game:
             st.session_state.batter_idx = st.session_state.batter_idx % len(batter_pids)
 
             nav1, nav2, nav3 = st.columns([1, 4, 1])
-            if nav1.button("⬅️", use_container_width=True):
+            if nav1.button("上一棒", use_container_width=True):
                 st.session_state.batter_idx = (st.session_state.batter_idx - 1) % len(batter_pids)
                 st.rerun()
             sel_idx = nav2.selectbox(
@@ -617,7 +573,7 @@ with tab_game:
                 label_visibility="collapsed",
             )
             st.session_state.batter_idx = sel_idx
-            if nav3.button("➡️", use_container_width=True):
+            if nav3.button("下一棒", use_container_width=True):
                 st.session_state.batter_idx = (st.session_state.batter_idx + 1) % len(batter_pids)
                 st.rerun()
 
@@ -644,7 +600,7 @@ with tab_game:
                 if r2[i].button(res, use_container_width=True):
                     record_bat(res)
 
-            if st.button("↩️ 復原本場上一筆打擊", use_container_width=True):
+            if st.button("復原本場上一筆打擊", use_container_width=True):
                 removed = undo_last_batting(game_id)
                 if removed:
                     st.toast(f"已復原：{removed[1]} {removed[2]}（{removed[3]}）")
@@ -666,9 +622,6 @@ with tab_game:
 
             st.dataframe(game_fld_stats[["守位", "球員", "TC", "PO", "A", "E", "FPCT"]], hide_index=True, use_container_width=True)
 
-# ----------------------------
-# Tab 2: 獨立「統計區間與報表」頁面
-# ----------------------------
 with tab_stats:
     st.subheader("自選日期區間 / 多場次打擊與守備統計")
     q1, q2, q3, q4, q5 = st.columns([1, 1, 1, 1.3, 1.3])
@@ -722,9 +675,6 @@ with tab_stats:
     except FileNotFoundError:
         pass
 
-# ----------------------------
-# Tab 3: 本場紀錄修正
-# ----------------------------
 with tab_edit:
     st.subheader(f"本場打擊紀錄修正（場次 #{game_id}）")
     logs_df = query_df(
@@ -767,9 +717,6 @@ with tab_edit:
                 exec_sql("DELETE FROM batting_logs WHERE id=?", (int(target_id),))
                 st.rerun()
 
-# ----------------------------
-# Tab 4: 球員資料庫
-# ----------------------------
 with tab_roster:
     st.subheader("新增球員至資料庫")
     with st.form("add_player", clear_on_submit=True):
@@ -808,5 +755,3 @@ with tab_roster:
             )
         ensure_game_lineup(game_id)
         st.rerun()
-
-```
