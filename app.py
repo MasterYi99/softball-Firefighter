@@ -489,25 +489,17 @@ def render_field_svg(lineup_df, highlight_pos=None):
         '<feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000000" flood-opacity="0.45"/>'
         '</filter>'
         '</defs>'
-        # 界外背景
         '<rect x="0" y="0" width="500" height="462" rx="14" fill="#14532d"/>'
-        # 外野扇形
         '<path d="M 250 438 L 24 212 A 320 320 0 0 1 476 212 Z" fill="url(#outfieldGrad)" stroke="#e2e8f0" stroke-width="2.5"/>'
-        # 外野警戒跑道
         '<path d="M 250 438 L 54 242 A 278 278 0 0 1 446 242 Z" fill="none" stroke="#86efac" stroke-width="1.2" stroke-dasharray="5 5" opacity="0.55"/>'
-        # 紅土內野區
         '<path d="M 250 412 L 132 294 A 166 166 0 0 1 368 294 Z" fill="#c27d38" stroke="#fde68a" stroke-width="1.2" opacity="0.95"/>'
-        # 內野草皮菱形
         '<polygon points="250,384 182,316 250,248 318,316" fill="#2e7d32" stroke="#f8fafc" stroke-width="1.5"/>'
-        # 界線延伸
         '<line x1="250" y1="398" x2="24" y2="212" stroke="#ffffff" stroke-width="2.5" opacity="0.85"/>'
         '<line x1="250" y1="398" x2="476" y2="212" stroke="#ffffff" stroke-width="2.5" opacity="0.85"/>'
-        # 壘包
         '<rect x="243" y="390" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 250 397)"/>'
         '<rect x="334" y="297" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 341 304)"/>'
         '<rect x="243" y="217" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 250 224)"/>'
         '<rect x="152" y="297" width="14" height="14" fill="#ffffff" stroke="#0f172a" stroke-width="1" transform="rotate(45 159 304)"/>'
-        # 投手丘與投手板
         '<circle cx="250" cy="316" r="17" fill="#b46f2e" stroke="#fde68a" stroke-width="1.2"/>'
         '<rect x="240" y="313.5" width="20" height="5" rx="1" fill="#ffffff"/>'
         + "".join(badges)
@@ -527,6 +519,8 @@ if "selected_player_for_order" not in st.session_state:
     st.session_state.selected_player_for_order = None
 if "selected_bench_field_pid" not in st.session_state:
     st.session_state.selected_bench_field_pid = None
+if "game_bat_rbi" not in st.session_state:
+    st.session_state.game_bat_rbi = 0
 
 st.title("壘球戰術板 & 本場攻守記錄")
 
@@ -576,7 +570,6 @@ tab_game, tab_stats, tab_edit, tab_roster = st.tabs([
 ])
 
 with tab_game:
-    # 上半部：棒次序 + 替補圖卡池（緊貼並列）｜球場視覺化
     top_order_area, top_field_area = st.columns([1.45, 1.15])
 
     with top_order_area:
@@ -695,8 +688,7 @@ with tab_game:
 
     st.divider()
 
-    # 下半部：本場即時打席 & 守備記帳
-    sc_left, sc_right = st.columns([1.3, 1.3])
+    sc_left, sc_right = st.columns([1.35, 1.25])
     with sc_left:
         st.subheader(f"本場即時打席記帳（{game_date_str}）")
         active_batters = lineup_df[lineup_df["order_slot"].isin(ALL_ORDER_SLOTS)].reset_index(drop=True)
@@ -725,17 +717,19 @@ with tab_game:
 
             n_col1, n_col2, n_col3 = st.columns([1.3, 1, 1.7])
             auto_next = n_col1.checkbox("記完自動跳下一棒", value=True)
-            rbi_val = n_col2.number_input("打點 (RBI)", min_value=0, max_value=4, value=0, step=1)
+            rbi_val = n_col2.number_input("打點 (RBI)", min_value=0, max_value=4, step=1, key="game_bat_rbi")
             note_val = n_col3.text_input("備註（選填）", key="game_bat_note")
 
             def record_bat(res):
+                rbi_to_save = int(st.session_state.game_bat_rbi)
                 exec_sql(
                     "INSERT INTO batting_logs (game_id, game_date, player_id, result, rbi, note) VALUES (?, ?, ?, ?, ?, ?)",
-                    (game_id, game_date_str, batter_pids[st.session_state.batter_idx], res, int(rbi_val), note_val),
+                    (game_id, game_date_str, batter_pids[st.session_state.batter_idx], res, rbi_to_save, note_val),
                 )
+                st.session_state.game_bat_rbi = 0
                 if auto_next:
                     st.session_state.batter_idx = (st.session_state.batter_idx + 1) % len(batter_pids)
-                st.toast(f"已記錄：{res}")
+                st.toast(f"已記錄：{res}（打點已歸零）")
                 st.rerun()
 
             r_cols = st.columns(10)
@@ -748,6 +742,12 @@ with tab_game:
                 if removed:
                     st.toast(f"已復原：{removed[1]} {removed[2]}（{removed[3]}）")
                 st.rerun()
+
+            st.markdown("**本場球員打擊小結（打數 / 安打 / 打擊率）**")
+            summary_df = game_bat_stats[["棒次", "背號", "球員", "AB", "H", "AVG"]].rename(
+                columns={"AB": "打數", "H": "安打", "AVG": "打擊率"}
+            )
+            st.dataframe(summary_df, hide_index=True, use_container_width=True, height=340)
 
     with sc_right:
         st.subheader("本場守備事件 & 統計")
@@ -763,7 +763,7 @@ with tab_game:
                 st.toast(f"已記錄：{f_pick} → {code}")
                 st.rerun()
 
-        st.dataframe(game_fld_stats[["守位", "球員", "TC", "PO", "A", "E", "FPCT"]], hide_index=True, use_container_width=True, height=220)
+        st.dataframe(game_fld_stats[["守位", "球員", "TC", "PO", "A", "E", "FPCT"]], hide_index=True, use_container_width=True, height=430)
 
 with tab_stats:
     st.subheader("自選日期區間 / 多場次打擊與守備統計")
